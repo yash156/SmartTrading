@@ -1,0 +1,12 @@
+.env
+*.joblib
+model_candidate.joblib
+trades.db
+trades_run.db
+trades_test.db
+signals_log.csv
+.atm_iv_history.json
+.model_sharpe.json
+__pycache__/
+*.pyc
+.venv/
