@@ -8,13 +8,22 @@ from __future__ import annotations
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: F401 (kept for potential future use)
 from typing import Any
 
 import pandas as pd
 import yfinance as yf
 
 logger = logging.getLogger(__name__)
+
+# Direct yfinance cache to a writable temp location to silence permission warnings
+try:
+    import tempfile, os as _os
+    _yf_cache = _os.path.join(tempfile.gettempdir(), "yfinance_cache")
+    _os.makedirs(_yf_cache, exist_ok=True)
+    yf.set_tz_cache_location(_yf_cache)
+except Exception:
+    pass
 
 NIFTY_TICKER = "^NSEI"
 VIX_TICKER = "^INDIAVIX"
@@ -121,43 +130,78 @@ def _fetch_vix_1d() -> pd.DataFrame | None:
     return fetch_single(VIX_TICKER, "1d", 365)
 
 
-def fetch_all_timeframes() -> dict[str, pd.DataFrame | None]:
+def validate_freshness(
+    df: pd.DataFrame,
+    interval_minutes: int,
+    max_lag_bars: int = 5,
+) -> bool:
     """
-    Fetch NIFTY 5m, 15m, 1h and India VIX daily in parallel.
+    Return True if the latest bar in ``df`` is recent enough to be usable.
+
+    Args:
+        df: OHLCV DataFrame with DatetimeIndex.
+        interval_minutes: Bar size in minutes (5, 15, 60, etc.).
+        max_lag_bars: How many bars of lag we tolerate before rejecting.
 
     Returns:
-        Dict with keys ``5m``, ``15m``, ``1h``, ``vix``. Missing series are omitted
-        or may be empty; callers should check for ``None`` values per key.
+        True if data is fresh, False if stale.
     """
-    out: dict[str, pd.DataFrame | None] = {
-        "5m": None,
-        "15m": None,
-        "1h": None,
-        "vix": None,
-    }
-    tasks = {
-        "5m": _fetch_nifty_5m,
-        "15m": _fetch_nifty_15m,
-        "1h": _fetch_nifty_1h,
-        "vix": _fetch_vix_1d,
-    }
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        futures = {ex.submit(fn): key for key, fn in tasks.items()}
-        for fut in as_completed(futures):
-            key = futures[fut]
-            try:
-                out[key] = fut.result()
-            except Exception as e:
-                logger.error("fetch_all_timeframes worker %s: %s", key, e)
-                out[key] = None
+    if df is None or df.empty:
+        return False
+    latest = pd.Timestamp(df.index[-1])
+    if latest.tzinfo is None:
+        latest = latest.tz_localize("UTC")
+    now_utc = pd.Timestamp.utcnow().tz_localize(None).tz_localize("UTC")
+    lag_minutes = (now_utc - latest).total_seconds() / 60.0
+    max_allowed = interval_minutes * max_lag_bars
+    if lag_minutes > max_allowed:
+        logger.warning(
+            "Stale data: latest bar is %.0f min old (threshold %d min, interval %dm×%d bars)",
+            lag_minutes, max_allowed, interval_minutes, max_lag_bars,
+        )
+        return False
+    return True
 
+
+def fetch_all_timeframes() -> dict[str, pd.DataFrame | None]:
+    """
+    Fetch NIFTY 5m, 15m, 1h and India VIX daily sequentially with small delays.
+
+    Sequential downloads prevent yfinance rate-limiting that causes it to fall
+    back to stale cached daily data when too many concurrent requests are made.
+
+    Returns:
+        Dict with keys ``5m``, ``15m``, ``1h``, ``vix``.
+    """
+    out: dict[str, pd.DataFrame | None] = {}
+    tasks = [
+        ("5m",  _fetch_nifty_5m),
+        ("15m", _fetch_nifty_15m),
+        ("1h",  _fetch_nifty_1h),
+        ("vix", _fetch_vix_1d),
+    ]
+    for key, fn in tasks:
+        try:
+            out[key] = fn()
+        except Exception as e:
+            logger.error("fetch_all_timeframes %s: %s", key, e)
+            out[key] = None
+        time.sleep(0.5)  # small delay between yfinance requests to avoid rate-limiting
+
+    _interval_minutes = {"5m": 5, "15m": 15, "1h": 60, "vix": 1440}
     result: dict[str, pd.DataFrame | None] = {}
     for k, v in out.items():
-        if v is not None and not v.empty:
-            result[k] = v
-        else:
+        if v is None or v.empty:
             logger.warning("fetch_all_timeframes: missing or empty series for %s", k)
             result[k] = None
+        elif not validate_freshness(v, _interval_minutes.get(k, 5), max_lag_bars=10):
+            logger.warning(
+                "fetch_all_timeframes: STALE data for %s — latest bar: %s",
+                k, v.index[-1],
+            )
+            result[k] = v  # keep it but caller sees the warning
+        else:
+            result[k] = v
     return result
 
 

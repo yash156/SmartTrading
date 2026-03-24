@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradingX Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg:      #0b0b0b;
+      --surface: #141414;
+      --border:  #1f1f1f;
+      --muted:   #3a3a3a;
+      --sub:     #777;
+      --text:    #e8e8e8;
+      --green:   #4ade80;
+      --red:     #f87171;
+      --amber:   #fbbf24;
+      --blue:    #60a5fa;
+      --mono:    'DM Mono', monospace;
+      --sans:    'DM Sans', sans-serif;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+
+    /* ── header ── */
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 24px; height: 50px;
+      border-bottom: 1px solid var(--border);
+      position: sticky; top: 0;
+      background: var(--bg); z-index: 10; gap: 12px;
+    }
+    .logo { font-family: var(--mono); font-size: 13px; letter-spacing: .05em; }
+    .logo span { color: var(--green); }
+    #ts { font-family: var(--mono); font-size: 11px; color: var(--sub); white-space: nowrap; }
+
+    /* ── toolbar ── */
+    .toolbar {
+      display: flex; align-items: center; gap: 10px;
+      padding: 14px 24px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    }
+    .btn {
+      display: flex; align-items: center; gap: 7px;
+      padding: 0 16px; height: 34px;
+      border: none; border-radius: 4px;
+      font-family: var(--sans); font-size: 12px; font-weight: 500;
+      cursor: pointer; transition: opacity .15s; white-space: nowrap;
+    }
+    .btn:hover { opacity: .82; }
+    .btn:disabled { opacity: .35; cursor: not-allowed; }
+    .btn-primary   { background: var(--text); color: var(--bg); }
+    .btn-secondary { background: transparent; color: var(--sub); border: 1px solid var(--border); }
+    .btn-secondary.active { color: var(--green); border-color: #1a4a24; background: #0d1f15; }
+
+    #interval-sel {
+      background: var(--surface); color: var(--sub);
+      border: 1px solid var(--border); border-radius: 4px;
+      font-family: var(--mono); font-size: 11px;
+      padding: 0 8px; height: 34px; cursor: pointer;
+    }
+    #interval-sel:focus { outline: none; }
+
+    .spinner {
+      width: 13px; height: 13px;
+      border: 2px solid transparent; border-top-color: var(--bg);
+      border-radius: 50%; animation: spin .6s linear infinite; display: none;
+    }
+    .btn-secondary .spinner { border-top-color: var(--green); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .countdown-wrap { display: flex; align-items: center; gap: 6px; }
+    #countdown-ring { position: relative; width: 22px; height: 22px; }
+    #countdown-ring svg { transform: rotate(-90deg); }
+    #countdown-ring circle { transition: stroke-dashoffset .9s linear; }
+    #countdown-num {
+      position: absolute; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      font-family: var(--mono); font-size: 9px; color: var(--green);
+    }
+    #countdown-label { font-family: var(--mono); font-size: 11px; color: var(--sub); }
+    #status { font-family: var(--mono); font-size: 11px; color: var(--sub); margin-left: 4px; }
+    #error-box {
+      display: none; margin: 12px 24px; padding: 10px 14px;
+      border: 1px solid #3a1a1a; background: #1a0a0a;
+      border-radius: 4px; font-family: var(--mono); font-size: 11px; color: var(--red);
+    }
+
+    /* ── panels grid ── */
+    .panels {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1px; background: var(--border);
+    }
+    @media(max-width:900px) { .panels { grid-template-columns: repeat(2,1fr); } }
+    @media(max-width:560px) { .panels { grid-template-columns: 1fr; } }
+
+    .panel { background: var(--surface); padding: 20px 22px; }
+    .panel-title {
+      font-size: 10px; font-family: var(--mono);
+      letter-spacing: .1em; text-transform: uppercase;
+      color: var(--sub); margin-bottom: 14px;
+      display: flex; align-items: center; gap: 7px;
+    }
+    .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .dot.live { background: var(--green); animation: blink 2s infinite; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.25} }
+
+    .row {
+      display: flex; justify-content: space-between; align-items: baseline;
+      padding: 6px 0; border-bottom: 1px solid var(--border);
+    }
+    .row:last-child { border-bottom: none; }
+    .row-label { font-size: 11px; color: var(--sub); }
+    .row-val { font-family: var(--mono); font-size: 12px; color: var(--text); text-align: right; }
+    .row-val.green { color: var(--green); }
+    .row-val.red   { color: var(--red);   }
+    .row-val.amber { color: var(--amber); }
+    .row-val.blue  { color: var(--blue);  }
+    .row-val.muted { color: var(--sub);   }
+
+    /* ── signal badge ── */
+    .sig {
+      display: inline-block; padding: 2px 9px; border-radius: 3px;
+      font-family: var(--mono); font-weight: 500; letter-spacing: .05em;
+    }
+    .sig-call    { background:#0d2010; color:var(--green); border:1px solid #1a4a24; }
+    .sig-put     { background:#200d0d; color:var(--red);   border:1px solid #4a1a1a; }
+    .sig-notrade { background:#1a1a0d; color:var(--amber); border:1px solid #3a3a1a; }
+    .sig-unknown { background:var(--border); color:var(--sub); border:1px solid var(--border); }
+
+    /* ── regime pill ── */
+    .reg { display:inline-block; padding:2px 10px; border-radius:3px; font-family:var(--mono); font-size:11px; }
+    .reg-bull { background:#0d2010; color:var(--green); border:1px solid #1a4a24; }
+    .reg-bear { background:#200d0d; color:var(--red);   border:1px solid #4a1a1a; }
+    .reg-side { background:#1a150d; color:var(--amber); border:1px solid #3a2a1a; }
+    .reg-unk  { background:var(--border); color:var(--sub); border:1px solid var(--muted); }
+
+    /* ── momentum score bar ── */
+    .mom-bar-wrap { display:flex; align-items:center; gap:8px; margin:10px 0 4px; }
+    .mom-bar-track { flex:1; height:6px; background:var(--border); border-radius:3px; overflow:hidden; }
+    .mom-bar-fill  { height:100%; border-radius:3px; transition:width .4s ease; }
+    .mom-bar-label { font-family:var(--mono); font-size:11px; width:28px; text-align:right; }
+    .mom-pip-row   { display:flex; gap:5px; margin-top:6px; }
+    .mom-pip {
+      flex:1; height:5px; border-radius:2px;
+      background: var(--muted); transition:background .3s;
+    }
+    .mom-pip.lit-green { background: var(--green); }
+    .mom-pip.lit-amber { background: var(--amber); }
+    .mom-pip.lit-red   { background: var(--red);   }
+
+    /* ── hero signal bar ── */
+    .signal-hero {
+      grid-column: 1 / -1;
+      display: flex; align-items: stretch; gap: 0;
+      background: var(--surface); flex-wrap: wrap;
+    }
+    .sh-item {
+      flex: 1; min-width: 130px;
+      padding: 20px 22px; border-right: 1px solid var(--border);
+    }
+    .sh-item:last-child { border-right: none; }
+    .sh-label { font-size: 10px; font-family: var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--sub); margin-bottom:8px; }
+    .sh-val   { font-size: 26px; font-family: var(--mono); font-weight:500; line-height:1; }
+    .sh-sub   { font-size: 11px; color: var(--sub); font-family: var(--mono); margin-top: 5px; }
+
+    .placeholder {
+      grid-column:1/-1; display:flex; align-items:center; justify-content:center;
+      min-height:140px; font-family:var(--mono); font-size:11px; color:var(--muted);
+    }
+
+    footer {
+      padding: 18px 24px; border-top: 1px solid var(--border);
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+      display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <span class="logo">Trading<span>X</span></span>
+  <span id="ts"></span>
+</header>
+
+<div class="toolbar">
+  <button class="btn btn-primary" id="run-btn" onclick="runSnapshot()">
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+      <path d="M2 1.5L10 6L2 10.5V1.5Z" fill="currentColor"/>
+    </svg>
+    <span id="run-label">Run Snapshot</span>
+    <span class="spinner" id="spin-manual"></span>
+  </button>
+
+  <button class="btn btn-secondary" id="auto-btn" onclick="toggleAuto()">
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+      <path d="M6 1v2M6 9v2M1 6h2M9 6h2M2.5 2.5l1.4 1.4M8.1 8.1l1.4 1.4M2.5 9.5l1.4-1.4M8.1 3.9l1.4-1.4"
+            stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+    </svg>
+    Auto-refresh
+    <span class="spinner" id="spin-auto"></span>
+  </button>
+
+  <select id="interval-sel" onchange="onIntervalChange()">
+    <option value="30">every 30 s</option>
+    <option value="60" selected>every 60 s</option>
+    <option value="120">every 2 min</option>
+    <option value="300">every 5 min</option>
+  </select>
+
+  <div class="countdown-wrap" id="countdown-wrap" style="display:none">
+    <div id="countdown-ring">
+      <svg width="22" height="22" viewBox="0 0 22 22">
+        <circle cx="11" cy="11" r="8" fill="none" stroke="#1f1f1f" stroke-width="2.5"/>
+        <circle id="cring" cx="11" cy="11" r="8" fill="none"
+          stroke="#4ade80" stroke-width="2.5"
+          stroke-dasharray="50.3" stroke-dashoffset="0"
+          stroke-linecap="round"/>
+      </svg>
+      <span id="countdown-num">—</span>
+    </div>
+    <span id="countdown-label">next refresh</span>
+  </div>
+
+  <span id="status">Press Run Snapshot to gather live data.</span>
+</div>
+
+<div id="error-box"></div>
+<div class="panels" id="panels"></div>
+
+<footer>
+  <span>TradingX · NIFTY 50 Options Agent · Rule-Based</span>
+  <span>Session 09:30–14:30 IST · Regime-filtered · Momentum score ≥ 3/4</span>
+</footer>
+
+<script>
+  const API = "/api/snapshot";
+  let autoTimer = null, countdownTimer = null;
+  let isAutoOn = false, isFetching = false, intervalSec = 60;
+
+  /* ── helpers ── */
+  function sigClass(sig) {
+    if (!sig) return "sig-unknown";
+    const s = sig.toUpperCase();
+    if (s.includes("CALL"))     return "sig-call";
+    if (s.includes("PUT"))      return "sig-put";
+    if (s.includes("NO TRADE")) return "sig-notrade";
+    return "sig-unknown";
+  }
+  function regClass(r) {
+    if (!r) return "reg-unk";
+    const u = r.toUpperCase();
+    if (u === "BULL")     return "reg-bull";
+    if (u === "BEAR")     return "reg-bear";
+    if (u === "SIDEWAYS") return "reg-side";
+    return "reg-unk";
+  }
+  function fmt(v, suffix = "", dec = 2) {
+    if (v === null || v === undefined) return "—";
+    if (typeof v === "number") return v.toFixed(dec) + suffix;
+    return String(v) + suffix;
+  }
+  function pct(v) { return v != null ? (v * 100).toFixed(1) + "%" : "—"; }
+  function row(label, valHtml, cls = "") {
+    return `<div class="row">
+      <span class="row-label">${label}</span>
+      <span class="row-val ${cls}">${valHtml}</span>
+    </div>`;
+  }
+  function panel(title, body, live = false) {
+    return `<div class="panel">
+      <div class="panel-title"><span class="dot${live?' live':''}"></span>${title}</div>
+      ${body}
+    </div>`;
+  }
+
+  /* ── momentum pip bar (4 pips) ── */
+  function momPips(score, max = 4) {
+    const score_n = score ?? 0;
+    const fillCls = score_n >= 3 ? "lit-green" : score_n === 2 ? "lit-amber" : "lit-red";
+    let pips = "";
+    for (let i = 0; i < max; i++) {
+      pips += `<div class="mom-pip ${i < score_n ? fillCls : ''}"></div>`;
+    }
+    const barW  = Math.round((score_n / max) * 100);
+    const barCls= score_n >= 3 ? "var(--green)" : score_n === 2 ? "var(--amber)" : "var(--red)";
+    return `
+      <div class="mom-bar-wrap">
+        <div class="mom-bar-track">
+          <div class="mom-bar-fill" style="width:${barW}%;background:${barCls}"></div>
+        </div>
+        <span class="mom-bar-label" style="color:${barCls}">${score_n}/${max}</span>
+      </div>
+      <div class="mom-pip-row">${pips}</div>
+      <div style="font-size:10px;font-family:var(--mono);color:var(--sub);margin-top:5px">
+        ${score_n >= 3 ? "✓ Gate passed" : "✗ Below threshold (need ≥ 3)"}
+      </div>`;
+  }
+
+  /* ── render ── */
+  function render(data) {
+    const m   = data.market        || {};
+    const i5  = data.indicators_5m || {};
+    const reg = data.regime        || {};
+    const opt = data.options       || {};
+    const str = data.strategy      || {};
+
+    let html = "";
+
+    /* ── Hero: Strategy signal ── */
+    const sig    = str.signal || "—";
+    const sigCls = sigClass(sig);
+    const confClr = (str.confidence||0) >= 0.7 ? "var(--green)"
+                  : (str.confidence||0) >= 0.5 ? "var(--amber)"
+                  : "var(--sub)";
+    const regime  = str.regime || reg.label || "UNKNOWN";
+    const regC    = regClass(regime);
+
+    html += `<div class="signal-hero">
+      <div class="sh-item">
+        <div class="sh-label">Strategy Signal</div>
+        <div class="sh-val">
+          <span class="sig ${sigCls}" style="font-size:20px;padding:4px 14px">${sig}</span>
+        </div>
+        ${str.reason ? `<div class="sh-sub" style="margin-top:8px;line-height:1.4;max-width:340px">${str.reason}</div>` : ""}
+      </div>
+      <div class="sh-item">
+        <div class="sh-label">Regime</div>
+        <div class="sh-val"><span class="reg ${regC}" style="font-size:18px;padding:3px 12px">${regime}</span></div>
+        <div class="sh-sub">${regime==="BULL"?"CALL only":regime==="BEAR"?"PUT only":"No trades"}</div>
+      </div>
+      <div class="sh-item">
+        <div class="sh-label">Entry · SL · Target</div>
+        <div class="sh-val" style="font-size:16px;letter-spacing:-.01em">
+          ${fmt(str.entry)} · ${fmt(str.sl)} · ${fmt(str.target)}
+        </div>
+        ${str.early_exit_bars ? `<div class="sh-sub">early exit after ${str.early_exit_bars} bars (~${str.early_exit_bars*5} min)</div>` : ""}
+      </div>
+      <div class="sh-item">
+        <div class="sh-label">Confidence</div>
+        <div class="sh-val" style="color:${confClr}">${pct(str.confidence)}</div>
+        <div class="sh-sub">momentum ${str.momentum_score ?? "—"}/4</div>
+      </div>
+    </div>`;
+
+    /* ── Market Data ── */
+    const vixClr = (m.vix||0) > 22 ? "red" : (m.vix||0) > 16 ? "amber" : "green";
+    html += panel("Market Data", `
+      ${row("NIFTY Spot", fmt(m.spot, "", 0))}
+      ${row("India VIX", fmt(m.vix), vixClr)}
+      ${row("Day Change", fmt(opt.pct_change_day, "%"), (opt.pct_change_day||0) >= 0 ? "green" : "red")}
+      ${row("Bars  5m / 15m / 1h", `${m.bars_5m||0} / ${m.bars_15m||0} / ${m.bars_1h||0}`)}
+      ${m.error ? row("Error", m.error, "red") : ""}
+    `, true);
+
+    /* ── Market Regime ── */
+    const regLabel  = reg.label || "UNKNOWN";
+    const regPillCls = regClass(regLabel);
+    const regAllowed = regLabel === "BULL" ? "BUY CALL only"
+                     : regLabel === "BEAR" ? "BUY PUT only"
+                     : regLabel === "SIDEWAYS" ? "No trades — conflicting HTF EMAs"
+                     : "Unknown — insufficient data";
+    html += panel("Market Regime · 1h+Daily EMA", `
+      ${row("Regime", `<span class="reg ${regPillCls}">${regLabel}</span>`)}
+      ${row("Allowed direction", regAllowed, regLabel==="BULL"?"green":regLabel==="BEAR"?"red":"amber")}
+      ${row("1h EMA20", fmt(i5.ema_20, "", 0))}
+      ${row("1h EMA50", fmt(i5.ema_50, "", 0))}
+      ${reg.error ? row("Error", reg.error, "red") : ""}
+    `);
+
+    /* ── Indicators 5m ── */
+    const stDir  = i5.supertrend_dir;
+    const ribbon = i5.ema_ribbon_score;
+    const rsiClr = (i5.rsi||50) > 70 ? "red" : (i5.rsi||50) < 30 ? "green" : "";
+    html += panel("Indicators · 5m", `
+      ${row("RSI", fmt(i5.rsi), rsiClr)}
+      ${row("VWAP", fmt(i5.vwap, "", 0))}
+      ${row("Close vs VWAP", i5.above_vwap===true?"Above ▲":i5.above_vwap===false?"Below ▼":"—", i5.above_vwap===true?"green":i5.above_vwap===false?"red":"")}
+      ${row("EMA Ribbon score", fmt(ribbon,"",0), (ribbon||0)>0?"green":(ribbon||0)<0?"red":"")}
+      ${row("Supertrend", stDir===1?"Bullish ▲":stDir===-1?"Bearish ▼":"—", stDir===1?"green":stDir===-1?"red":"")}
+      ${row("ATR", fmt(i5.atr))}
+      ${row("Volume ratio", fmt(i5.volume_ratio,"×"), (i5.volume_ratio||0)>=1.5?"green":(i5.volume_ratio||0)>=1?"":"muted")}
+      ${i5.error ? row("Error", i5.error, "red") : ""}
+    `);
+
+    /* ── Momentum Score ── */
+    const expClr = (i5.range_expansion||0) >= 1.5 ? "green"
+                 : (i5.range_expansion||0) >= 1.3 ? "amber" : "red";
+    const bodyClr = (i5.candle_body_pct||0) >= 0.6 ? "green" : "muted";
+    html += panel("Momentum Score · 4 Factors", `
+      ${momPips(str.momentum_score)}
+      <div style="height:10px"></div>
+      ${row("Dual breakout", `prev_h=${fmt(i5.prev_high,"",0)} roll=${fmt(i5.rolling_high,"",0)}`, "muted")}
+      ${row("Candle body", fmt(i5.candle_body_pct,""  ,2) !== "—" ? pct(i5.candle_body_pct) : "—", bodyClr)}
+      ${row("Range expansion", fmt(i5.range_expansion,"×"), expClr)}
+      ${row("PCR extreme", `${fmt(opt.pcr)} (${opt.oi_buildup||"—"})`, (opt.pcr||1) > 1.2 ? "green" : (opt.pcr||1) < 0.8 ? "red" : "amber")}
+    `);
+
+    /* ── Options metrics ── */
+    const pcrClr = (opt.pcr||0) > 1.2 ? "green" : (opt.pcr||0) < 0.8 ? "red" : "amber";
+    html += panel("Options Metrics · nsetools", `
+      ${row("PCR (proxy)", fmt(opt.pcr), pcrClr)}
+      ${row("ATM Strike", fmt(opt.atm_strike,"",0))}
+      ${row("IV Percentile", fmt(opt.iv_percentile,"%"))}
+      ${row("OI Buildup", opt.oi_buildup||"—", "amber")}
+      ${row("OI Pattern", opt.oi_pattern||"—", "muted")}
+      ${row("Breadth ratio", fmt(opt.breadth))}
+      ${row("P/E ratio", fmt(opt.pe_ratio))}
+      ${row("Source", opt.source||"—", "muted")}
+      ${opt.error ? row("Error", opt.error, "red") : ""}
+    `);
+
+    /* ── EMA levels ── */
+    html += panel("EMA Levels · 5m", `
+      ${row("EMA 8",   fmt(i5.ema_8,  "", 0))}
+      ${row("EMA 20",  fmt(i5.ema_20, "", 0))}
+      ${row("EMA 50",  fmt(i5.ema_50, "", 0))}
+      ${row("Close",   fmt(i5.close,  "", 0), "blue")}
+      ${row("Prev High", fmt(i5.prev_high, "", 0), "muted")}
+      ${row("Prev Low",  fmt(i5.prev_low,  "", 0), "muted")}
+      ${row("Roll High (10b)", fmt(i5.rolling_high, "", 0), "muted")}
+      ${row("Roll Low  (10b)", fmt(i5.rolling_low,  "", 0), "muted")}
+    `);
+
+    document.getElementById("panels").innerHTML = html;
+    document.getElementById("ts").textContent = data.timestamp || "";
+  }
+
+  /* ── fetch ── */
+  async function runSnapshot(silent = false) {
+    if (isFetching) return;
+    isFetching = true;
+
+    const btn    = document.getElementById("run-btn");
+    const spinM  = document.getElementById("spin-manual");
+    const spinA  = document.getElementById("spin-auto");
+    const status = document.getElementById("status");
+    const errBox = document.getElementById("error-box");
+
+    btn.disabled = true;
+    spinM.style.display = "block";
+    if (isAutoOn) spinA.style.display = "block";
+    status.textContent = "Fetching live data…";
+    errBox.style.display = "none";
+
+    if (!silent) {
+      document.getElementById("panels").innerHTML =
+        `<div class="placeholder">Gathering data — takes ~10 s…</div>`;
+    }
+
+    try {
+      const res  = await fetch(API);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.error && !data.market) {
+        errBox.textContent = "Error: " + data.error;
+        errBox.style.display = "block";
+      } else {
+        render(data);
+        status.textContent = "Last updated: " + (data.timestamp || "—");
+      }
+    } catch {
+      errBox.textContent = "Cannot reach server. Make sure `python dashboard.py` is running on port 5050.";
+      errBox.style.display = "block";
+      status.textContent = "Connection error.";
+    } finally {
+      isFetching = false;
+      btn.disabled = false;
+      spinM.style.display = "none";
+      spinA.style.display = "none";
+    }
+  }
+
+  /* ── auto-refresh ── */
+  function toggleAuto() {
+    isAutoOn = !isAutoOn;
+    const autoBtn = document.getElementById("auto-btn");
+    const wrap    = document.getElementById("countdown-wrap");
+    if (isAutoOn) {
+      autoBtn.classList.add("active");
+      wrap.style.display = "flex";
+      startAutoLoop();
+    } else {
+      autoBtn.classList.remove("active");
+      wrap.style.display = "none";
+      clearTimeout(autoTimer);
+      clearInterval(countdownTimer);
+    }
+  }
+
+  function onIntervalChange() {
+    intervalSec = parseInt(document.getElementById("interval-sel").value, 10);
+    if (isAutoOn) {
+      clearTimeout(autoTimer);
+      clearInterval(countdownTimer);
+      startAutoLoop();
+    }
+  }
+
+  function startAutoLoop() { runSnapshot(true); scheduleNext(); }
+
+  function scheduleNext() {
+    let remaining = intervalSec;
+    updateRing(remaining);
+    clearInterval(countdownTimer);
+    countdownTimer = setInterval(() => {
+      remaining -= 1;
+      updateRing(remaining);
+      if (remaining <= 0) {
+        clearInterval(countdownTimer);
+        runSnapshot(true).then(() => scheduleNext());
+      }
+    }, 1000);
+  }
+
+  function updateRing(remaining) {
+    const frac = remaining / intervalSec;
+    const circ = 2 * Math.PI * 8;
+    document.getElementById("cring").style.strokeDashoffset = circ * (1 - frac);
+    document.getElementById("countdown-num").textContent = remaining > 0 ? remaining : "…";
+    document.getElementById("countdown-label").textContent =
+      remaining > 0 ? `next in ${remaining}s` : "refreshing…";
+  }
+</script>
+</body>
+</html>

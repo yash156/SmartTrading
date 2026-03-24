@@ -84,6 +84,9 @@ def add_vwap(df: pd.DataFrame) -> pd.DataFrame:
     """
     Add session VWAP (resets each trading day in the index timezone or naive local).
 
+    When Volume is all zeros (e.g. index instruments from yfinance), falls back
+    to a rolling 20-bar typical-price mean so downstream features are never all-NaN.
+
     Args:
         df: OHLCV with DatetimeIndex.
 
@@ -96,6 +99,10 @@ def add_vwap(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("add_vwap requires DatetimeIndex")
     typical = (out["High"] + out["Low"] + out["Close"]) / 3.0
     vol = out["Volume"].replace(0, np.nan)
+    if vol.notna().sum() == 0:
+        # Zero-volume instrument (index): use rolling typical price as VWAP proxy
+        out["vwap"] = typical.rolling(window=20, min_periods=1).mean()
+        return out
     day = out.index.normalize()
     tpv = typical * vol
     cum_tpv = tpv.groupby(day).cumsum()
@@ -261,6 +268,9 @@ def add_volume_ma(df: pd.DataFrame, period: int = 20) -> pd.DataFrame:
     """
     Add volume moving average and volume ratio.
 
+    When Volume is all zeros (e.g. index instruments from yfinance), ``volume_ratio``
+    is set to 1.0 (neutral) so downstream features are never all-NaN.
+
     Args:
         df: OHLCV DataFrame.
         period: Volume MA window.
@@ -271,7 +281,107 @@ def add_volume_ma(df: pd.DataFrame, period: int = 20) -> pd.DataFrame:
     _ensure_ohlcv(df)
     out = df.copy()
     out["volume_ma"] = out["Volume"].rolling(window=period, min_periods=1).mean()
-    out["volume_ratio"] = out["Volume"] / out["volume_ma"].replace(0, np.nan)
+    if (out["Volume"] == 0).all():
+        out["volume_ratio"] = 1.0
+    else:
+        out["volume_ratio"] = out["Volume"] / out["volume_ma"].replace(0, np.nan)
+    return out
+
+
+def add_ema20_50(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add EMA-20 and EMA-50 used for trend definition.
+
+    Trend rules:
+      Bullish → Close > EMA20 > EMA50
+      Bearish → Close < EMA20 < EMA50
+
+    Args:
+        df: OHLCV DataFrame.
+
+    Returns:
+        Copy with ``ema_20`` and ``ema_50`` columns.
+    """
+    _ensure_ohlcv(df)
+    out = df.copy()
+    out["ema_20"] = ta.trend.EMAIndicator(close=out["Close"], window=20).ema_indicator()
+    out["ema_50"] = ta.trend.EMAIndicator(close=out["Close"], window=50).ema_indicator()
+    return out
+
+
+def add_candle_body(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add candle body strength as a fraction of the full candle range.
+
+    A value > 0.60 means the body covers > 60% of the high-low range —
+    indicating a decisive, conviction candle rather than a doji or indecision bar.
+
+    Args:
+        df: OHLCV DataFrame.
+
+    Returns:
+        Copy with ``candle_body`` (abs points) and ``candle_body_pct`` (0–1).
+    """
+    _ensure_ohlcv(df)
+    out = df.copy()
+    out["candle_body"]     = (out["Close"] - out["Open"]).abs()
+    candle_range           = (out["High"] - out["Low"]).replace(0, np.nan)
+    out["candle_body_pct"] = out["candle_body"] / candle_range
+    return out
+
+
+def add_rolling_highs_lows(df: pd.DataFrame, window: int = 10) -> pd.DataFrame:
+    """
+    Add intraday rolling resistance (high) and support (low) over the last
+    ``window`` bars, shifted by 1 to eliminate lookahead bias.
+
+    Breakout logic (in strategy):
+      BUY CALL → Close > rolling_high  (break above rolling resistance)
+      BUY PUT  → Close < rolling_low   (break below rolling support)
+
+    Using a multi-bar window rather than single prev candle captures
+    consolidation ranges and gives stronger confirmation on breakout.
+
+    Args:
+        df: OHLCV DataFrame.
+        window: Look-back bars (default 10 = 50 minutes on 5m chart).
+
+    Returns:
+        Copy with ``rolling_high`` and ``rolling_low`` (both lag-1 shifted).
+    """
+    _ensure_ohlcv(df)
+    out = df.copy()
+    # shift(1) so the current bar's own high/low is excluded (no lookahead)
+    out["rolling_high"] = out["High"].rolling(window=window, min_periods=3).max().shift(1)
+    out["rolling_low"]  = out["Low"].rolling(window=window, min_periods=3).min().shift(1)
+    return out
+
+
+def add_breakout_levels(df: pd.DataFrame, avg_window: int = 20) -> pd.DataFrame:
+    """
+    Add previous-candle high/low for breakout detection and candle range expansion.
+
+    Breakout entry rules:
+      BUY CALL → Close > prev_high  (upside breakout)
+      BUY PUT  → Close < prev_low   (downside breakout)
+
+    Range expansion > 1.5 confirms momentum behind the breakout.
+
+    Args:
+        df: OHLCV DataFrame.
+        avg_window: Rolling window for average candle range.
+
+    Returns:
+        Copy with ``prev_high``, ``prev_low``, ``candle_range``,
+        ``avg_range``, ``range_expansion`` columns.
+    """
+    _ensure_ohlcv(df)
+    out = df.copy()
+    out["prev_high"]      = out["High"].shift(1)
+    out["prev_low"]       = out["Low"].shift(1)
+    out["candle_range"]   = out["High"] - out["Low"]
+    out["avg_range"]      = out["candle_range"].rolling(window=avg_window, min_periods=5).mean()
+    out["range_expansion"] = out["candle_range"] / out["avg_range"].replace(0, np.nan)
     return out
 
 
@@ -290,9 +400,13 @@ def add_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     x = add_rsi_divergence(x)
     x = add_vwap(x)
     x = add_ema_ribbon(x)
+    x = add_ema20_50(x)
     x = add_supertrend(x)
     x = add_atr(x)
     x = add_volume_ma(x)
+    x = add_breakout_levels(x)
+    x = add_candle_body(x)
+    x = add_rolling_highs_lows(x)
     return x
 
 
