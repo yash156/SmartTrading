@@ -1,4 +1,7 @@
+# Secrets — never commit these
 .env
+
+# Model & trade data — stays on your machine only
 *.joblib
 model_candidate.joblib
 trades.db
@@ -7,6 +10,16 @@ trades_test.db
 signals_log.csv
 .atm_iv_history.json
 .model_sharpe.json
+
+# Logs
+logs/
+
+# Python
 __pycache__/
 *.pyc
+*.pyo
 .venv/
+venv/
+
+# macOS
+.DS_Store

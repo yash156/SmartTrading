@@ -61,16 +61,18 @@ def _create_classifier() -> Any:
         )
 
 
-def _ts_ist(idx: pd.DatetimeIndex | pd.Index) -> pd.Series:
-    """Convert index timestamps to IST for merge_asof alignment."""
+def _ts_utc_naive(idx: pd.DatetimeIndex | pd.Index) -> pd.Series:
+    """
+    Convert index to timezone-naive UTC datetime64 for merge_asof alignment.
 
-    def one(x: Any) -> pd.Timestamp:
-        t = pd.Timestamp(x)
-        if t.tzinfo is None:
-            return t.tz_localize(IST)
-        return t.tz_convert(IST)
-
-    return pd.Series([one(i) for i in idx], index=idx)
+    Using timezone-naive UTC avoids pandas timezone-comparison bugs that silently
+    produce all-NaN merges when mixing tz-aware DatetimeArrays across DataFrames.
+    All yfinance data arrives in UTC so this is a no-op strip, not a conversion.
+    """
+    dti = pd.DatetimeIndex(idx)
+    if dti.tz is not None:
+        dti = dti.tz_convert("UTC").tz_localize(None)
+    return pd.Series(dti, index=idx)
 
 
 def _oi_encode(sig: str) -> int:
@@ -105,18 +107,16 @@ def build_features(
         if d is None or d.empty:
             raise ValueError(f"{name} is empty")
 
-    om = options_metrics or {
-        "pcr": 1.0,
-        "iv_percentile": 50.0,
-        "oi_buildup_signal": "neutral",
-    }
+    # options_metrics must be real data — no hardcoded fallbacks.
+    # If caller passes None the options features are simply excluded (NaN → dropna).
+    om = options_metrics  # may be None; handled per-feature below
 
     left = df_5m.copy().sort_index()
-    left["_ts"] = _ts_ist(left.index).values
+    left["_ts"] = _ts_utc_naive(left.index).values
     left = left.sort_values("_ts")
 
     r15 = df_15m.copy().sort_index()
-    r15["_ts"] = _ts_ist(r15.index).values
+    r15["_ts"] = _ts_utc_naive(r15.index).values
     r15 = r15.rename(
         columns={
             "rsi": "rsi_15m",
@@ -127,7 +127,7 @@ def build_features(
     r15 = r15.sort_values("_ts")
 
     r1h = df_1h.copy().sort_index()
-    r1h["_ts"] = _ts_ist(r1h.index).values
+    r1h["_ts"] = _ts_utc_naive(r1h.index).values
     r1h["price_vs_ema50_1h"] = (r1h["Close"] - r1h["ema_50"]) / r1h["ema_50"].replace(0, np.nan)
     r1h = r1h.rename(
         columns={
@@ -142,23 +142,39 @@ def build_features(
     m.index = left.index
 
     feats = pd.DataFrame(index=m.index)
+
+    # --- Price-derived features (always real) ---
     feats["rsi"] = m["rsi"]
-    feats["vwap_dist_pct"] = (m["Close"] - m["vwap"]) / m["vwap"].replace(0, np.nan) * 100.0
-    feats["volume_ratio"] = m["volume_ratio"]
     feats["supertrend_direction"] = m["supertrend_direction"]
     feats["ema_ribbon_score"] = m["ema_ribbon_score"]
     feats["atr_pct"] = m["atr"] / m["Close"].replace(0, np.nan) * 100.0
     feats["rsi_bull_div"] = m["rsi_bull_div"].astype(float)
     feats["rsi_bear_div"] = m["rsi_bear_div"].astype(float)
+    # VWAP: real when volume > 0, proxy (rolling typical price) otherwise.
+    # Either way it is computed from actual price bars — not a hardcoded number.
+    feats["vwap_dist_pct"] = (m["Close"] - m["vwap"]) / m["vwap"].replace(0, np.nan) * 100.0
+
+    # --- Multi-timeframe features (always real) ---
     feats["rsi_15m"] = m["rsi_15m"]
     feats["ribbon_15m"] = m["ribbon_15m"]
     feats["st_15m"] = m["st_15m"]
     feats["rsi_1h"] = m["rsi_1h"]
     feats["ribbon_1h"] = m["ribbon_1h"]
     feats["price_vs_ema50_1h"] = m["price_vs_ema50_1h"]
-    feats["pcr"] = float(om.get("pcr", 1.0))
-    feats["iv_percentile"] = float(om.get("iv_percentile", 50.0))
-    feats["oi_buildup"] = _oi_encode(str(om.get("oi_buildup_signal", "neutral")))
+
+    # --- Options/market features (real when available, absent otherwise) ---
+    # These are only populated when the caller provides verified live market data.
+    # No hardcoded fallback — if om is None, these stay NaN and are dropped by dropna().
+    if om is not None:
+        pcr_val = om.get("pcr")
+        iv_val  = om.get("iv_percentile")
+        oi_val  = om.get("oi_buildup_signal")
+        if pcr_val is not None:
+            feats["pcr"] = float(pcr_val)
+        if iv_val is not None:
+            feats["iv_percentile"] = float(iv_val)
+        if oi_val is not None:
+            feats["oi_buildup"] = _oi_encode(str(oi_val))
 
     idx = m.index
     hod = []
@@ -264,6 +280,19 @@ def train_model(
     X_train, X_val = X.iloc[:split], X.iloc[split:]
     y_train, y_val = y_cls.iloc[:split], y_cls.iloc[split:]
 
+    dist = y_cls.value_counts().sort_index()
+    logger.info(
+        "Label distribution (train+val) — PUT:%s NEUTRAL:%s CALL:%s",
+        dist.get(0, 0), dist.get(1, 0), dist.get(2, 0),
+    )
+    minority_ratio = min(dist.get(0, 0), dist.get(2, 0)) / max(dist.get(1, 1), 1)
+    if minority_ratio < 0.05:
+        logger.warning(
+            "Severe class imbalance (minority=%.1f%% of NEUTRAL). "
+            "Consider lowering label_threshold in run_training_pipeline.",
+            minority_ratio * 100,
+        )
+
     weights = compute_sample_weight("balanced", y_train)
 
     model = _create_classifier()
@@ -271,16 +300,27 @@ def train_model(
     pred = model.predict(X_val)
     acc = float(accuracy_score(y_val, pred))
     logger.info("Validation accuracy: %.4f", acc)
-    logger.info(
-        "\n%s",
-        classification_report(
-            y_val,
-            pred,
-            labels=[0, 1, 2],
-            target_names=["PUT", "NEUTRAL", "CALL"],
-            zero_division=0,
-        ),
+    report = classification_report(
+        y_val,
+        pred,
+        labels=[0, 1, 2],
+        target_names=["PUT", "NEUTRAL", "CALL"],
+        zero_division=0,
+        output_dict=True,
     )
+    logger.info("\n%s", classification_report(
+        y_val, pred, labels=[0, 1, 2],
+        target_names=["PUT", "NEUTRAL", "CALL"], zero_division=0,
+    ))
+    call_recall = report.get("CALL", {}).get("recall", 0.0)
+    put_recall  = report.get("PUT",  {}).get("recall", 0.0)
+    if call_recall < 0.10 or put_recall < 0.10:
+        logger.warning(
+            "Model is not predicting directional signals reliably "
+            "(CALL recall=%.0f%%, PUT recall=%.0f%%). "
+            "Retrain with a lower threshold for better balance.",
+            call_recall * 100, put_recall * 100,
+        )
 
     path = Path(model_path)
     payload = {"model": model, "feature_columns": list(X.columns)}
@@ -347,13 +387,17 @@ def predict_signal(
 def run_training_pipeline(
     lookback_days: int = 365,
     model_path: str | Path | None = None,
-) -> None:
+) -> dict[str, Any]:
     """
     End-to-end: download data, build features, label, save model.
 
     Args:
         lookback_days: History window for downloads.
         model_path: Output ``joblib`` path (defaults to package ``model.joblib``).
+
+    Returns:
+        Dict from ``train_model`` with ``accuracy`` and ``model`` keys,
+        or empty dict if training was aborted.
     """
     import data_feed
     import options_chain
@@ -365,19 +409,22 @@ def run_training_pipeline(
     df1h = data_feed.fetch_single("^NSEI", "1h", lookback_days)
     if df5 is None or df15 is None or df1h is None:
         logger.error("Training aborted: missing OHLCV")
-        return
+        return {}
     df5 = indicators.add_all_indicators(df5)
     df15 = indicators.add_all_indicators(df15)
     df1h = indicators.add_all_indicators(df1h)
-    chain = options_chain.fetch_options_chain()
-    om = options_chain.parse_options_metrics(chain) if chain else None
+    # Use get_best_available_metrics (proxy → nsetools) instead of the Akamai-blocked
+    # direct NSE API. During training, options features add signal context if available.
+    om = options_chain.get_best_available_metrics()
     feats = build_features(df5, df15, df1h, om)
-    labels = label_outcomes(df5, lookahead=6, threshold=0.01)
+    # 0.004 (0.4%) over 6×5m bars is a realistic NIFTY intraday move threshold.
+    # The original 1% caused ~96% NEUTRAL labels making the model useless.
+    labels = label_outcomes(df5, lookahead=6, threshold=0.004)
     common = feats.index.intersection(labels.index)
     feats = feats.loc[common]
     labels = labels.loc[common].dropna()
     feats = feats.loc[labels.index]
-    train_model(feats, labels, model_path=out_path)
+    return train_model(feats, labels, model_path=out_path)
 
 
 def run_kaggle_training_pipeline(
